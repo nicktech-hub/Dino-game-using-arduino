@@ -1,0 +1,270 @@
+#include <Wire.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+
+#define SCREEN_WIDTH 128
+#define SCREEN_HEIGHT 64
+#define OLED_RESET -1
+#define BUTTON_PIN 2
+
+Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
+
+// Game variables
+int dinoY = 40;
+int dinoX = 15;
+int dinoVelocity = 0;
+int gravity = 2;
+int jumpForce = -14;
+bool isJumping = false;
+bool gameOver = false;
+int score = 0;
+int highScore = 0;
+
+// Obstacle variables
+struct Obstacle {
+  int x;
+  int type; // 0 = cactus, 1 = bird
+  bool active;
+};
+
+Obstacle obstacles[3];
+int obstacleSpeed = 4;
+unsigned long lastObstacleTime = 0;
+int obstacleDelay = 1500;
+
+// Animation
+int dinoFrame = 0;
+int birdFrame = 0;
+unsigned long lastAnimTime = 0;
+
+// Dino sprite (16x16) - 2 frames for running animation
+const unsigned char dino1[] PROGMEM = {
+  0x07, 0xc0, 0x0f, 0xc0, 0x0f, 0xc0, 0x0f, 0xc0,
+  0x0f, 0xc0, 0x0f, 0xfe, 0x0f, 0xfc, 0x0f, 0x80,
+  0x3f, 0x80, 0x7f, 0x00, 0xff, 0x00, 0x7e, 0x00,
+  0x38, 0x00, 0x28, 0x00, 0x24, 0x00, 0x44, 0x00
+};
+
+const unsigned char dino2[] PROGMEM = {
+  0x07, 0xc0, 0x0f, 0xc0, 0x0f, 0xc0, 0x0f, 0xc0,
+  0x0f, 0xc0, 0x0f, 0xfe, 0x0f, 0xfc, 0x0f, 0x80,
+  0x3f, 0x80, 0x7f, 0x00, 0xff, 0x00, 0x7e, 0x00,
+  0x38, 0x00, 0x48, 0x00, 0x44, 0x00, 0x04, 0x00
+};
+
+// Cactus sprite (8x16)
+const unsigned char cactus[] PROGMEM = {
+  0x18, 0x18, 0x18, 0x5a, 0x5a, 0xff, 0xff, 0x18,
+  0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18, 0x18
+};
+
+// Bird sprite (16x12) - 2 frames for flying animation
+const unsigned char bird1[] PROGMEM = {
+  0x03, 0xe0, 0x0f, 0xf0, 0x1f, 0xf8, 0x3f, 0xfc,
+  0x7f, 0xfc, 0xff, 0xf8, 0xff, 0xf0, 0xff, 0xe0,
+  0x7f, 0x00, 0x3e, 0x00, 0x1c, 0x00, 0x08, 0x00
+};
+
+const unsigned char bird2[] PROGMEM = {
+  0x00, 0x70, 0x01, 0xf8, 0x03, 0xfc, 0x0f, 0xfe,
+  0x1f, 0xff, 0x3f, 0xff, 0x7f, 0xff, 0xff, 0xfe,
+  0xff, 0xf8, 0x7f, 0xe0, 0x3f, 0x80, 0x0e, 0x00
+};
+
+void setup() {
+  pinMode(BUTTON_PIN, INPUT_PULLUP);
+  
+  if(!display.begin(SSD1306_SWITCHCAPVCC, 0x3C)) {
+    for(;;);
+  }
+  
+  display.clearDisplay();
+  display.setTextSize(1);
+  display.setTextColor(WHITE);
+  
+  // Initialize obstacles
+  for(int i = 0; i < 3; i++) {
+    obstacles[i].active = false;
+  }
+  
+  randomSeed(analogRead(A0));
+}
+
+void loop() {
+  if(!gameOver) {
+    handleInput();
+    updateGame();
+    drawGame();
+    delay(20);
+  } else {
+    drawGameOver();
+    if(digitalRead(BUTTON_PIN) == LOW) {
+      resetGame();
+      delay(200);
+    }
+  }
+}
+
+void handleInput() {
+  if(digitalRead(BUTTON_PIN) == LOW && !isJumping && dinoY >= 40) {
+    dinoVelocity = jumpForce;
+    isJumping = true;
+  }
+}
+
+void updateGame() {
+  // Update dino physics
+  dinoVelocity += gravity;
+  dinoY += dinoVelocity;
+  
+  if(dinoY >= 40) {
+    dinoY = 40;
+    dinoVelocity = 0;
+    isJumping = false;
+  }
+  
+  if(dinoY < 0) {
+    dinoY = 0;
+    dinoVelocity = 0;
+  }
+  
+  // Animation timer
+  if(millis() - lastAnimTime > 100) {
+    dinoFrame = !dinoFrame;
+    birdFrame = !birdFrame;
+    lastAnimTime = millis();
+  }
+  
+  // Spawn obstacles
+  if(millis() - lastObstacleTime > obstacleDelay) {
+    spawnObstacle();
+    lastObstacleTime = millis();
+    obstacleDelay = random(1000, 2000);
+  }
+  
+  // Update obstacles
+  for(int i = 0; i < 3; i++) {
+    if(obstacles[i].active) {
+      obstacles[i].x -= obstacleSpeed;
+      
+      if(obstacles[i].x < -20) {
+        obstacles[i].active = false;
+        score++;
+        
+        // Increase difficulty
+        if(score % 10 == 0 && obstacleSpeed < 8) {
+          obstacleSpeed++;
+        }
+      }
+      
+      // Collision detection
+      if(checkCollision(obstacles[i])) {
+        gameOver = true;
+        if(score > highScore) {
+          highScore = score;
+        }
+      }
+    }
+  }
+}
+
+void spawnObstacle() {
+  for(int i = 0; i < 3; i++) {
+    if(!obstacles[i].active) {
+      obstacles[i].x = SCREEN_WIDTH;
+      obstacles[i].type = random(0, 2);
+      obstacles[i].active = true;
+      break;
+    }
+  }
+}
+
+bool checkCollision(Obstacle obs) {
+  int obsY;
+  int obsWidth, obsHeight;
+  
+  if(obs.type == 0) { // Cactus
+    obsY = 40;
+    obsWidth = 8;
+    obsHeight = 16;
+  } else { // Bird
+    obsY = 25;
+    obsWidth = 16;
+    obsHeight = 12;
+  }
+  
+  if(dinoX + 14 > obs.x && dinoX < obs.x + obsWidth &&
+     dinoY + 14 > obsY && dinoY < obsY + obsHeight) {
+    return true;
+  }
+  return false;
+}
+
+void drawGame() {
+  display.clearDisplay();
+  
+  // Draw ground line
+  display.drawLine(0, 56, SCREEN_WIDTH, 56, WHITE);
+  
+  // Draw dino
+  if(dinoFrame == 0) {
+    display.drawBitmap(dinoX, dinoY, dino1, 16, 16, WHITE);
+  } else {
+    display.drawBitmap(dinoX, dinoY, dino2, 16, 16, WHITE);
+  }
+  
+  // Draw obstacles
+  for(int i = 0; i < 3; i++) {
+    if(obstacles[i].active) {
+      if(obstacles[i].type == 0) {
+        display.drawBitmap(obstacles[i].x, 40, cactus, 8, 16, WHITE);
+      } else {
+        if(birdFrame == 0) {
+          display.drawBitmap(obstacles[i].x, 25, bird1, 16, 12, WHITE);
+        } else {
+          display.drawBitmap(obstacles[i].x, 25, bird2, 16, 12, WHITE);
+        }
+      }
+    }
+  }
+  
+  // Draw score
+  display.setCursor(80, 2);
+  display.print("HI:");
+  display.print(highScore);
+  display.setCursor(5, 2);
+  display.print(score);
+  
+  display.display();
+}
+
+void drawGameOver() {
+  display.clearDisplay();
+  display.setTextSize(2);
+  display.setCursor(10, 15);
+  display.print("GAME");
+  display.setCursor(10, 35);
+  display.print("OVER");
+  
+  display.setTextSize(1);
+  display.setCursor(10, 55);
+  display.print("Score: ");
+  display.print(score);
+  
+  display.display();
+}
+
+void resetGame() {
+  gameOver = false;
+  score = 0;
+  dinoY = 40;
+  dinoVelocity = 0;
+  isJumping = false;
+  obstacleSpeed = 4;
+  
+  for(int i = 0; i < 3; i++) {
+    obstacles[i].active = false;
+  }
+  
+  lastObstacleTime = millis();
+}
